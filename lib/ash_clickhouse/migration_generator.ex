@@ -23,7 +23,9 @@ defmodule AshClickhouse.MigrationGenerator do
 
   ClickHouse cannot `ALTER` a table's engine or sorting key, nor drop or retype
   a column the sorting key names, so those changes raise rather than emitting a
-  migration that would fail halfway through with no transaction to undo it. Key
+  migration that would fail halfway through with no transaction to undo it.
+  Only the `SETTINGS` clause at the end of the options can change in place: it
+  becomes `MODIFY SETTING` and `RESET SETTING`, its entries split on commas. Key
   columns are recognised by word match against the options string rather than by
   parsing `ORDER BY`, so a column named anywhere in the options counts as one.
 
@@ -452,8 +454,10 @@ defmodule AshClickhouse.MigrationGenerator do
          _droppable?
        ) do
     table = new["table"]
+    {new_key, new_settings} = split_settings(new["options"])
+    {old_key, old_settings} = split_settings(old["options"])
 
-    if new["engine"] != old["engine"] or new["options"] != old["options"] do
+    if new["engine"] != old["engine"] or new_key != old_key do
       raise """
       ClickHouse cannot ALTER the engine or sorting key of #{table}.
 
@@ -479,6 +483,15 @@ defmodule AshClickhouse.MigrationGenerator do
         &1,
         Map.get(new_columns, &1),
         Map.get(old_columns, &1)
+      )
+    )
+    |> Enum.concat(
+      for(
+        name <- Enum.uniq(Map.keys(new_settings) ++ Map.keys(old_settings)),
+        new_settings[name] != old_settings[name],
+        do:
+          {[setting_sql(table, name, new_settings[name])],
+           [setting_sql(table, name, old_settings[name])]}
       )
     )
     |> combine()
@@ -518,6 +531,24 @@ defmodule AshClickhouse.MigrationGenerator do
   end
 
   defp definition(snapshot), do: Map.take(snapshot, ["engine", "options", "materialized_view"])
+
+  defp split_settings(options) do
+    [key | settings] = Regex.split(~r/\bsettings\b/i, to_string(options), parts: 2)
+
+    {String.trim(key),
+     settings
+     |> List.first("")
+     |> String.split(",", trim: true)
+     |> Map.new(fn setting ->
+       [name, value] = setting |> String.split("=", parts: 2) |> Enum.map(&String.trim/1)
+       {name, value}
+     end)}
+  end
+
+  defp setting_sql(table, name, nil), do: "ALTER TABLE #{table} RESET SETTING #{name}"
+
+  defp setting_sql(table, name, value),
+    do: "ALTER TABLE #{table} MODIFY SETTING #{name} = #{value}"
 
   defp drop_sql(%{"materialized_view" => nil} = snapshot), do: "DROP TABLE #{snapshot["table"]}"
   defp drop_sql(snapshot), do: "DROP VIEW #{snapshot["table"]}"

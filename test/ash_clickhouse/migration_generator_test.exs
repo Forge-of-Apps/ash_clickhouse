@@ -256,6 +256,67 @@ defmodule AshClickhouse.MigrationGeneratorTest do
       end
     end
 
+    test "changed settings become MODIFY SETTING and RESET SETTING, undone the other way" do
+      old =
+        %{
+          "events" =>
+            snapshot([{"id", "UUID"}], %{
+              "options" =>
+                "order by id SETTINGS index_granularity = 8192, ttl_only_drop_parts = 1"
+            })
+        }
+
+      new =
+        %{
+          "events" =>
+            snapshot([{"id", "UUID"}], %{
+              "options" =>
+                "order by id settings index_granularity = 4096, non_replicated_deduplication_window = 1000"
+            })
+        }
+
+      assert {up, down} = MigrationGenerator.statements(new, old, MapSet.new())
+
+      assert Enum.sort(up) == [
+               "ALTER TABLE events MODIFY SETTING index_granularity = 4096",
+               "ALTER TABLE events MODIFY SETTING non_replicated_deduplication_window = 1000",
+               "ALTER TABLE events RESET SETTING ttl_only_drop_parts"
+             ]
+
+      assert Enum.sort(down) == [
+               "ALTER TABLE events MODIFY SETTING index_granularity = 8192",
+               "ALTER TABLE events MODIFY SETTING ttl_only_drop_parts = 1",
+               "ALTER TABLE events RESET SETTING non_replicated_deduplication_window"
+             ]
+    end
+
+    test "settings added to a table that had none become MODIFY SETTING" do
+      old = %{"events" => snapshot([{"id", "UUID"}])}
+
+      new = %{
+        "events" =>
+          snapshot([{"id", "UUID"}], %{
+            "options" => "order by id settings non_replicated_deduplication_window = 1000"
+          })
+      }
+
+      assert {["ALTER TABLE events MODIFY SETTING non_replicated_deduplication_window = 1000"],
+              ["ALTER TABLE events RESET SETTING non_replicated_deduplication_window"]} =
+               MigrationGenerator.statements(new, old, MapSet.new())
+    end
+
+    test "a sorting key changed along with the settings still raises" do
+      old = %{"events" => snapshot([{"id", "UUID"}])}
+
+      new = %{
+        "events" => snapshot([{"id", "UUID"}], %{"options" => "order by name settings a = 1"})
+      }
+
+      assert_raise RuntimeError, ~r/cannot ALTER the engine or sorting key/, fn ->
+        MigrationGenerator.statements(new, old, MapSet.new())
+      end
+    end
+
     test "a changed engine raises for the same reason" do
       old = %{"events" => snapshot([{"id", "UUID"}])}
       new = %{"events" => snapshot([{"id", "UUID"}], %{"engine" => "ReplacingMergeTree()"})}
