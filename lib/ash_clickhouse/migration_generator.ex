@@ -24,8 +24,11 @@ defmodule AshClickhouse.MigrationGenerator do
   ClickHouse cannot `ALTER` a table's engine or sorting key, nor drop or retype
   a column the sorting key names, so those changes raise rather than emitting a
   migration that would fail halfway through with no transaction to undo it.
-  Only the `SETTINGS` clause at the end of the options can change in place: it
-  becomes `MODIFY SETTING` and `RESET SETTING`, its entries split on commas. Key
+  Only the `SETTINGS` clause at the end of the options can change in place: a
+  table's changed settings become one `MODIFY SETTING`, which ClickHouse checks
+  as a whole, and its dropped ones one `RESET SETTING`, the clause read outside
+  quotes. A setting ClickHouse fixes when it creates the table, as
+  `MergeTreeSettings::isReadonlySetting` lists them, raises instead. Key
   columns are recognised by word match against the options string rather than by
   parsing `ORDER BY`, so a column named anywhere in the options counts as one.
 
@@ -42,6 +45,12 @@ defmodule AshClickhouse.MigrationGenerator do
   """
 
   alias AshClickhouse.DataLayer.Info
+
+  @fixed_settings ~w(index_granularity index_granularity_bytes enable_mixed_granularity_parts
+                     add_minmax_index_for_numeric_columns add_minmax_index_for_string_columns
+                     add_minmax_index_for_temporal_columns add_minmax_index_for_block_number_column
+                     add_minmax_index_for_block_offset_column table_disk
+                     allow_tuple_element_aggregation share_nested_offsets)
 
   defstruct snapshot_path: nil,
             migration_path: nil,
@@ -469,6 +478,20 @@ defmodule AshClickhouse.MigrationGenerator do
       """
     end
 
+    case for(name <- @fixed_settings, new_settings[name] != old_settings[name], do: name) do
+      [] ->
+        :ok
+
+      fixed ->
+        raise """
+        #{Enum.join(fixed, ", ")} cannot change on #{table}: ClickHouse fixes it
+        when it creates the table.
+
+        Recreating the table is a data migration, so write it by hand rather than
+        generating it.
+        """
+    end
+
     new_columns = Map.new(new["columns"], &{&1["name"], &1["type"]})
     old_columns = Map.new(old["columns"], &{&1["name"], &1["type"]})
 
@@ -485,15 +508,10 @@ defmodule AshClickhouse.MigrationGenerator do
         Map.get(old_columns, &1)
       )
     )
-    |> Enum.concat(
-      for(
-        name <- Enum.uniq(Map.keys(new_settings) ++ Map.keys(old_settings)),
-        new_settings[name] != old_settings[name],
-        do:
-          {[setting_sql(table, name, new_settings[name])],
-           [setting_sql(table, name, old_settings[name])]}
-      )
-    )
+    |> Enum.concat([
+      {settings_sql(table, new_settings, old_settings),
+       settings_sql(table, old_settings, new_settings)}
+    ])
     |> combine()
   end
 
@@ -533,22 +551,36 @@ defmodule AshClickhouse.MigrationGenerator do
   defp definition(snapshot), do: Map.take(snapshot, ["engine", "options", "materialized_view"])
 
   defp split_settings(options) do
-    [key | settings] = Regex.split(~r/\bsettings\b/i, to_string(options), parts: 2)
+    options = to_string(options)
 
-    {String.trim(key),
-     settings
-     |> List.first("")
-     |> String.split(",", trim: true)
-     |> Map.new(fn setting ->
-       [name, value] = setting |> String.split("=", parts: 2) |> Enum.map(&String.trim/1)
-       {name, value}
-     end)}
+    case Regex.run(
+           ~r/^((?:'(?:\\.|[^'\\])*'|`[^`]*`|"[^"]*"|[^'`"])*?)\bsettings\s+((?:`[^`]*`|\w+)\s*=.*)$/is,
+           options,
+           capture: :all_but_first
+         ) do
+      nil ->
+        {String.trim(options), %{}}
+
+      [key, settings] ->
+        {String.trim(key),
+         ~r/(?:'(?:\\.|[^'\\])*'|`[^`]*`|"[^"]*"|[^'`",])+/
+         |> Regex.scan(settings)
+         |> Map.new(fn [setting] ->
+           [name, value] = String.split(setting, "=", parts: 2)
+           {name |> String.trim() |> String.trim("`"), String.trim(value)}
+         end)}
+    end
   end
 
-  defp setting_sql(table, name, nil), do: "ALTER TABLE #{table} RESET SETTING #{name}"
-
-  defp setting_sql(table, name, value),
-    do: "ALTER TABLE #{table} MODIFY SETTING #{name} = #{value}"
+  defp settings_sql(table, settings, previous) do
+    for {command, entries} <- [
+          MODIFY:
+            for({name, value} <- settings, previous[name] != value, do: "#{name} = #{value}"),
+          RESET: Map.keys(previous) -- Map.keys(settings)
+        ],
+        entries != [],
+        do: "ALTER TABLE #{table} #{command} SETTING #{Enum.join(entries, ", ")}"
+  end
 
   defp drop_sql(%{"materialized_view" => nil} = snapshot), do: "DROP TABLE #{snapshot["table"]}"
   defp drop_sql(snapshot), do: "DROP VIEW #{snapshot["table"]}"

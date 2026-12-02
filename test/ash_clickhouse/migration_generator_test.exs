@@ -256,13 +256,13 @@ defmodule AshClickhouse.MigrationGeneratorTest do
       end
     end
 
-    test "changed settings become MODIFY SETTING and RESET SETTING, undone the other way" do
+    test "changed settings become one MODIFY SETTING and one RESET SETTING, undone the other way" do
       old =
         %{
           "events" =>
             snapshot([{"id", "UUID"}], %{
               "options" =>
-                "order by id SETTINGS index_granularity = 8192, ttl_only_drop_parts = 1"
+                "order by id SETTINGS merge_with_ttl_timeout = 14400, ttl_only_drop_parts = 1"
             })
         }
 
@@ -271,23 +271,80 @@ defmodule AshClickhouse.MigrationGeneratorTest do
           "events" =>
             snapshot([{"id", "UUID"}], %{
               "options" =>
-                "order by id settings index_granularity = 4096, non_replicated_deduplication_window = 1000"
+                "order by id settings merge_with_ttl_timeout = 3600, non_replicated_deduplication_window = 1000"
             })
         }
 
-      assert {up, down} = MigrationGenerator.statements(new, old, MapSet.new())
+      assert MigrationGenerator.statements(new, old, MapSet.new()) ==
+               {[
+                  "ALTER TABLE events MODIFY SETTING merge_with_ttl_timeout = 3600, non_replicated_deduplication_window = 1000",
+                  "ALTER TABLE events RESET SETTING ttl_only_drop_parts"
+                ],
+                [
+                  "ALTER TABLE events MODIFY SETTING merge_with_ttl_timeout = 14400, ttl_only_drop_parts = 1",
+                  "ALTER TABLE events RESET SETTING non_replicated_deduplication_window"
+                ]}
+    end
 
-      assert Enum.sort(up) == [
-               "ALTER TABLE events MODIFY SETTING index_granularity = 4096",
-               "ALTER TABLE events MODIFY SETTING non_replicated_deduplication_window = 1000",
-               "ALTER TABLE events RESET SETTING ttl_only_drop_parts"
-             ]
+    test "a setting ClickHouse fixes when it creates the table raises, changed or reset" do
+      old =
+        %{
+          "events" =>
+            snapshot([{"id", "UUID"}], %{
+              "options" => "order by id settings index_granularity = 8192"
+            })
+        }
 
-      assert Enum.sort(down) == [
-               "ALTER TABLE events MODIFY SETTING index_granularity = 8192",
-               "ALTER TABLE events MODIFY SETTING ttl_only_drop_parts = 1",
-               "ALTER TABLE events RESET SETTING non_replicated_deduplication_window"
-             ]
+      for options <- ["order by id settings index_granularity = 4096", "order by id"] do
+        new = %{"events" => snapshot([{"id", "UUID"}], %{"options" => options})}
+
+        assert_raise RuntimeError, ~r/index_granularity cannot change/, fn ->
+          MigrationGenerator.statements(new, old, MapSet.new())
+        end
+      end
+    end
+
+    test "settings are read outside quotes, whatever a quoted name or value holds" do
+      options = "order by (`settings`) settings auto_statistics_types = 'minmax, uniq'"
+      old = %{"events" => snapshot([{"settings", "UUID"}], %{"options" => options})}
+
+      new =
+        %{
+          "events" =>
+            snapshot([{"settings", "UUID"}, {"amount", "UInt32"}], %{"options" => options})
+        }
+
+      assert {["ALTER TABLE events ADD COLUMN amount UInt32"], _down} =
+               MigrationGenerator.statements(new, old, MapSet.new())
+
+      changed =
+        put_in(
+          old["events"]["options"],
+          "order by (`settings`) settings auto_statistics_types = 'minmax, uniq, tdigest'"
+        )
+
+      assert {[
+                "ALTER TABLE events MODIFY SETTING auto_statistics_types = 'minmax, uniq, tdigest'"
+              ], _down} = MigrationGenerator.statements(changed, old, MapSet.new())
+    end
+
+    test "a setting named with backquotes is the same setting" do
+      old = %{
+        "events" =>
+          snapshot([{"id", "UUID"}], %{
+            "options" => "order by id settings ttl_only_drop_parts = 1"
+          })
+      }
+
+      new =
+        %{
+          "events" =>
+            snapshot([{"id", "UUID"}], %{
+              "options" => "order by id settings `ttl_only_drop_parts` = 1"
+            })
+        }
+
+      assert {[], []} = MigrationGenerator.statements(new, old, MapSet.new())
     end
 
     test "settings added to a table that had none become MODIFY SETTING" do
