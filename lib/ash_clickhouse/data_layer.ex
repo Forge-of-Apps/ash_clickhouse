@@ -113,7 +113,7 @@ defmodule AshClickhouse.DataLayer do
       options: [
         type: :string,
         doc:
-          "Everything that follows the engine in `CREATE TABLE`, given as raw SQL — the sorting key above all, as in `\"order by (at, id)\"`, and `PARTITION BY` or `TTL` alongside it. `MergeTree` engines require a sorting key. Like the engine, it cannot be changed by a generated migration, and a column it names can be neither dropped nor retyped."
+          "Everything that follows the engine in `CREATE TABLE`, given as raw SQL — the sorting key above all, as in `\"order by (at, id)\"`, and `PARTITION BY` or `TTL` alongside it. `MergeTree` engines require a sorting key. Like the engine, it cannot be changed by a generated migration, save the `SETTINGS` of a `MergeTree` engine, and a column it names can be neither dropped nor retyped."
       ],
       base_filter_sql: [
         type: :string,
