@@ -24,14 +24,17 @@ defmodule AshClickhouse.MigrationGenerator do
   ClickHouse cannot `ALTER` a table's engine or sorting key, nor drop or retype
   a column the sorting key names, so those changes raise rather than emitting a
   migration that would fail halfway through with no transaction to undo it.
-  Only the `SETTINGS` of a `MergeTree`-family table change in place, read
-  outside quotes and parentheses and up to a closing `COMMENT`: one `ALTER`
-  modifies and resets them together, which ClickHouse checks as a whole, ahead
-  of the column statements, so a setting it refuses fails the migration before
-  anything is applied. A query-level setting given to the `CREATE`, such as
-  `allow_suspicious_low_cardinality_types`, is no table setting and fails that
-  way; one ClickHouse fixes when it creates the table, as
-  `MergeTreeSettings::isReadonlySetting` lists them, raises here instead. Key
+  Only the `SETTINGS` of a `MergeTree`-family table change in place, read, once
+  the options changed at all, outside quotes and parentheses and up to a closing
+  `COMMENT`: one `ALTER` modifies and resets them together, which ClickHouse
+  checks as a whole, ahead of that table's column statements, so a setting it
+  refuses fails before the table changes. A query-level setting given to the
+  `CREATE`, such as `allow_suspicious_low_cardinality_types`, is no table setting
+  and fails that way. These raise instead: a setting ClickHouse fixes when it
+  creates the table, as `MergeTreeSettings::isReadonlySetting` lists them;
+  `storage_policy` and `disk`, which may only gain disks, so a rollback could not
+  restore them; and `table_readonly` changed along with columns, which a
+  read-only table refuses. Key
   columns are recognised by word match against the options string rather than by
   parsing `ORDER BY`, so a column named anywhere in the options counts as one.
 
@@ -54,6 +57,7 @@ defmodule AshClickhouse.MigrationGenerator do
                      add_minmax_index_for_temporal_columns add_minmax_index_for_block_number_column
                      add_minmax_index_for_block_offset_column table_disk
                      allow_tuple_element_aggregation share_nested_offsets)
+  @one_way_settings ~w(storage_policy disk)
   @quoted ~S/'(?:\\.|''|[^'\\])*'|`(?:\\.|``|[^`\\])*`|"(?:\\.|""|[^"\\])*"/
 
   defstruct snapshot_path: nil,
@@ -467,8 +471,11 @@ defmodule AshClickhouse.MigrationGenerator do
          _droppable?
        ) do
     table = new["table"]
-    {new_key, new_settings} = split_settings(new["options"])
-    {old_key, old_settings} = split_settings(old["options"])
+
+    {{new_key, new_settings}, {old_key, old_settings}} =
+      if new["options"] == old["options"],
+        do: {{nil, %{}}, {nil, %{}}},
+        else: {split_settings(new["options"]), split_settings(old["options"])}
 
     if new["engine"] != old["engine"] or new_key != old_key or
          (new_settings != old_settings and not (new["engine"] =~ ~r/^\w*MergeTree\b/)) do
@@ -484,17 +491,22 @@ defmodule AshClickhouse.MigrationGenerator do
       """
     end
 
-    case for(name <- @fixed_settings, new_settings[name] != old_settings[name], do: name) do
+    case for(
+           name <- @fixed_settings ++ @one_way_settings,
+           new_settings[name] != old_settings[name],
+           do: name
+         ) do
       [] ->
         :ok
 
-      fixed ->
+      refused ->
         raise """
-        ClickHouse fixes #{Enum.join(fixed, ", ")} when it creates #{table}, and no
-        migration can change that.
+        #{Enum.join(refused, ", ")} cannot change on #{table} in a generated migration:
+        ClickHouse fixes some settings when it creates a table, and lets a storage
+        policy or disk only gain disks, so a rollback could not restore it.
 
-        Recreating the table is a data migration, so write it by hand rather than
-        generating it.
+        Recreating the table or moving its data is a data migration, so write it by
+        hand rather than generating it.
         """
     end
 
@@ -516,6 +528,13 @@ defmodule AshClickhouse.MigrationGenerator do
         )
       )
       |> combine()
+
+    if up != [] and new_settings["table_readonly"] != old_settings["table_readonly"] do
+      raise """
+      table_readonly changes on #{table} along with its columns, but ClickHouse
+      changes no column of a read-only table. Change them in separate migrations.
+      """
+    end
 
     {settings_sql(table, new_settings, old_settings) ++ up,
      settings_sql(table, old_settings, new_settings) ++ down}
@@ -568,7 +587,7 @@ defmodule AshClickhouse.MigrationGenerator do
         {String.trim(options), %{}}
 
       [key, settings, comment] ->
-        {String.trim(key <> comment),
+        {String.trim(String.trim(key) <> " " <> String.trim(comment)),
          ~r/(?:#{@quoted}|(\((?:#{@quoted}|[^()'`"]|(?1))*\))|[^'`",()])+/
          |> Regex.scan(settings, capture: :first)
          |> Map.new(fn [setting] ->

@@ -349,7 +349,7 @@ defmodule AshClickhouse.MigrationGeneratorTest do
 
         new = %{"events" => snapshot([{"id", "UUID"}], %{"options" => options})}
 
-        assert_raise RuntimeError, ~r/ClickHouse fixes #{name} when it creates events/, fn ->
+        assert_raise RuntimeError, ~r/#{name} cannot change on events/, fn ->
           MigrationGenerator.statements(new, old, MapSet.new())
         end
       end
@@ -361,24 +361,74 @@ defmodule AshClickhouse.MigrationGeneratorTest do
 
       old = %{"events" => snapshot([{"settings", "UUID"}], %{"options" => options})}
 
-      new =
-        %{
-          "events" =>
-            snapshot([{"settings", "UUID"}, {"amount", "UInt32"}], %{"options" => options})
-        }
-
-      assert {["ALTER TABLE events ADD COLUMN amount UInt32"], _down} =
-               MigrationGenerator.statements(new, old, MapSet.new())
-
       changed =
         put_in(
           old["events"]["options"],
-          "order by (`settings`) settings auto_statistics_types = 'minmax, uniq, tdigest', disk = disk(type = local, path = '/b/')"
+          "order by (`settings`) settings auto_statistics_types = 'minmax, uniq, tdigest', disk = disk(type = local, path = '/a/')"
         )
 
       assert {[
-                "ALTER TABLE events (MODIFY SETTING auto_statistics_types = 'minmax, uniq, tdigest', disk = disk(type = local, path = '/b/'))"
+                "ALTER TABLE events (MODIFY SETTING auto_statistics_types = 'minmax, uniq, tdigest')"
               ], _down} = MigrationGenerator.statements(changed, old, MapSet.new())
+
+      moved =
+        put_in(
+          old["events"]["options"],
+          "order by (`settings`) settings auto_statistics_types = 'minmax, uniq', disk = disk(type = local, path = '/b/')"
+        )
+
+      assert_raise RuntimeError, ~r/disk cannot change on events/, fn ->
+        MigrationGenerator.statements(moved, old, MapSet.new())
+      end
+    end
+
+    test "options left as they were are not parsed, whatever they hold" do
+      options = "order by id settings ttl_only_drop_parts = 1 /* on, deliberately */"
+      old = %{"events" => snapshot([{"id", "UUID"}], %{"options" => options})}
+
+      new =
+        %{"events" => snapshot([{"id", "UUID"}, {"amount", "UInt32"}], %{"options" => options})}
+
+      assert {["ALTER TABLE events ADD COLUMN amount UInt32"], _down} =
+               MigrationGenerator.statements(new, old, MapSet.new())
+    end
+
+    test "a storage policy or disk raises, as ClickHouse could not take it back" do
+      old =
+        %{
+          "events" =>
+            snapshot([{"id", "UUID"}], %{
+              "options" => "order by id settings storage_policy = 'small'"
+            })
+        }
+
+      new = put_in(old["events"]["options"], "order by id settings storage_policy = 'large'")
+
+      assert_raise RuntimeError, ~r/storage_policy cannot change on events/, fn ->
+        MigrationGenerator.statements(new, old, MapSet.new())
+      end
+    end
+
+    test "table_readonly changes alone, as no column can change on a read-only table" do
+      old = %{"events" => snapshot([{"id", "UUID"}], %{"options" => "order by id"})}
+      locked = put_in(old["events"]["options"], "order by id settings table_readonly = 1")
+
+      assert {["ALTER TABLE events (MODIFY SETTING table_readonly = 1)"], _down} =
+               MigrationGenerator.statements(locked, old, MapSet.new())
+
+      for {new, old} <- [{locked, old}, {old, locked}] do
+        new =
+          update_in(
+            new["events"]["columns"],
+            &(&1 ++ [%{"name" => "amount", "type" => "UInt32"}])
+          )
+
+        assert_raise RuntimeError,
+                     ~r/table_readonly changes on events along with its columns/,
+                     fn ->
+                       MigrationGenerator.statements(new, old, MapSet.new())
+                     end
+      end
     end
 
     test "a comment after the settings is no setting, and changing it raises" do
@@ -406,6 +456,12 @@ defmodule AshClickhouse.MigrationGeneratorTest do
           MapSet.new()
         )
       end
+
+      bare = changed.("order by id comment 'it''s a'")
+
+      assert {["ALTER TABLE events (MODIFY SETTING ttl_only_drop_parts = 1)"],
+              ["ALTER TABLE events (RESET SETTING ttl_only_drop_parts)"]} =
+               MigrationGenerator.statements(old, bare, MapSet.new())
     end
 
     test "the settings of an engine outside the MergeTree family raise" do
