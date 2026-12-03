@@ -141,6 +141,19 @@ defmodule AshClickhouse.CreateTest do
                |> Ash.read!()
     end
 
+    test "bulk create sends the context's repo_opts with the insert" do
+      params = %{name: "User1", email: "user1@example.com", age: 20, score: 1.0, is_active: true}
+
+      assert %Ash.BulkResult{status: :error, errors: [error]} =
+               Ash.bulk_create([params], User, :create,
+                 context: %{repo_opts: [settings: [readonly: 1]]},
+                 return_errors?: true
+               )
+
+      assert Exception.message(error) =~ "readonly"
+      assert [] = Ash.read!(User)
+    end
+
     test "fails to create user with invalid parameters" do
       # Missing required :name and :email fields, and invalid :age type
       params = %{

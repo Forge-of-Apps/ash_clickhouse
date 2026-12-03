@@ -94,7 +94,9 @@ the same for this data layer alone.
 ClickHouse has no transactional rollback, so the generator refuses to emit
 anything that would fail halfway or destroy data — a changed engine or sorting
 key, a dropped or retyped sorting-key column, a redefined view that owns its
-storage. `AshClickhouse.MigrationGenerator` documents each refusal;
+storage. Changed `SETTINGS` of a `MergeTree` table go in one `ALTER` ahead of
+that table's columns, so one ClickHouse refuses fails before the table changes.
+`AshClickhouse.MigrationGenerator` documents each refusal;
 `mix ash_clickhouse.generate_migrations` documents naming, the `--dev`
 workflow and the rest of the flags.
 

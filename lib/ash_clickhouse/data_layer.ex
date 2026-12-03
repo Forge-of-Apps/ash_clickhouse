@@ -113,7 +113,7 @@ defmodule AshClickhouse.DataLayer do
       options: [
         type: :string,
         doc:
-          "Everything that follows the engine in `CREATE TABLE`, given as raw SQL — the sorting key above all, as in `\"order by (at, id)\"`, and `PARTITION BY` or `TTL` alongside it. `MergeTree` engines require a sorting key. Like the engine, it cannot be changed by a generated migration, and a column it names can be neither dropped nor retyped."
+          "Everything that follows the engine in `CREATE TABLE`, given as raw SQL — the sorting key above all, as in `\"order by (at, id)\"`, and `PARTITION BY` or `TTL` alongside it. `MergeTree` engines require a sorting key. Like the engine, it cannot be changed by a generated migration, save the `SETTINGS` of a `MergeTree` engine, and a column it names can be neither dropped nor retyped."
       ],
       base_filter_sql: [
         type: :string,
@@ -507,14 +507,11 @@ defmodule AshClickhouse.DataLayer do
           )
     }
 
-    repo_opts = Map.get(changeset.context, :repo_opts, [])
-
     case bulk_create(resource, [changeset], %{
            single?: true,
            tenant: Map.get(changeset, :to_tenant, changeset.tenant),
            action_select: changeset.action_select,
-           return_records?: true,
-           repo_opts: repo_opts
+           return_records?: true
          }) do
       {:ok, [result]} ->
         {:ok, result}
@@ -553,7 +550,7 @@ defmodule AshClickhouse.DataLayer do
     opts =
       repo
       |> AshSql.repo_opts(SqlImplementation, nil, options[:tenant], resource)
-      |> Keyword.merge(options[:repo_opts] || [])
+      |> Keyword.merge(Enum.at(changesets, 0).context[:repo_opts] || [])
 
     source = resolve_source(resource, Enum.at(changesets, 0))
 
