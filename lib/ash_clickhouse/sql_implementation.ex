@@ -8,6 +8,7 @@ defmodule AshClickhouse.SqlImplementation do
   alias Ash.Query.Function.Fragment
   alias Ash.Query.Function.FromNow
   alias Ash.Query.Function.GetPath
+  alias Ash.Query.Function.Type
   alias Ash.Query.Ref
   alias AshClickhouse.DataLayer.Info
   alias AshClickhouse
@@ -128,7 +129,58 @@ defmodule AshClickhouse.SqlImplementation do
     {:ok, dynamic, acc}
   end
 
+  def expr(
+        query,
+        %Type{arguments: [value, type, constraints], embedded?: pred_embedded?},
+        %{location: :select} = bindings,
+        embedded?,
+        acc,
+        _type
+      ) do
+    case Ash.Type.get_type(type)
+         |> Ash.Type.storage_type(constraints)
+         |> selected_as(constraints) do
+      nil ->
+        :error
+
+      ch_type ->
+        {dynamic, acc} =
+          AshSql.Expr.dynamic_expr(
+            query,
+            %Fragment{
+              embedded?: pred_embedded?,
+              arguments: [raw: "CAST(", expr: value, raw: " AS #{encode(ch_type)})"]
+            },
+            AshSql.Expr.set_location(bindings, :sub_expr),
+            embedded?,
+            nil,
+            acc
+          )
+
+        {:ok, dynamic, acc}
+    end
+  end
+
   def expr(_query, _expr, _bindings, _embedded?, _acc, _type), do: :error
+
+  defp selected_as({:parameterized, {Ch, ch_type}}, _constraints), do: ch_type
+  defp selected_as(:float, _constraints), do: Ch.Types.nullable(Ch.Types.f64())
+  defp selected_as(:boolean, _constraints), do: Ch.Types.nullable(Ch.Types.boolean())
+
+  defp selected_as(:decimal, constraints) do
+    case {constraints[:precision], constraints[:scale]} do
+      {precision, scale} when is_integer(precision) and is_integer(scale) ->
+        Ch.Types.nullable(Ch.Types.decimal(precision, scale))
+
+      _arbitrary ->
+        nil
+    end
+  end
+
+  defp selected_as(_storage_type, _constraints), do: nil
+
+  defp encode(ch_type) when is_binary(ch_type), do: ch_type
+  defp encode(ch_type), do: IO.iodata_to_binary(Ch.Types.encode(ch_type))
 
   defp shifted(%Ago{arguments: arguments}, now), do: in_utc(now, steps("-", arguments))
 

@@ -188,6 +188,20 @@ defmodule AshClickhouse.DataLayer do
   them. ClickHouse has no value for a `Duration` and names an interval's unit
   in the query, so both must be known when the query is built.
 
+  ## Calculations
+
+  An expression calculation runs in the query: a read loads it, sorts by it
+  and filters by it in ClickHouse, arguments included, so a sort by one comes
+  before the read's limit.
+
+  A loaded value is cast to the calculation's type where that type has a
+  ClickHouse type: an `AshClickhouse.Type.Ch*` type as its constraints choose
+  it (so a non-nullable one refuses a NULL), `:float` as `Nullable(Float64)`,
+  `:boolean` as `Nullable(Bool)`, and `:decimal` with both `precision` and
+  `scale` as `Nullable(Decimal(P, S))`. Any other type comes back as ClickHouse
+  computes the expression: a `:decimal` without them keeps the scale its
+  arithmetic gives, and a comparison typed `:integer` is a 0 or a 1.
+
   ## What ClickHouse does not do
 
   ClickHouse is an append-only column store, and the differences are not
@@ -482,6 +496,8 @@ defmodule AshClickhouse.DataLayer do
   def can?(_, {:aggregate, _}), do: true
   def can?(_, {:aggregate_type, _}), do: true
   def can?(_, {:query_aggregate, _}), do: true
+  def can?(_, :expression_calculation), do: true
+  def can?(_, :expression_calculation_sort), do: true
   def can?(_, :multitenancy), do: true
   def can?(_, _), do: false
 
@@ -758,6 +774,17 @@ defmodule AshClickhouse.DataLayer do
 
   def offset(query, offset, _resource) do
     {:ok, Ecto.Query.from(row in query, offset: ^offset)}
+  end
+
+  @impl true
+  def add_calculations(query, calculations, resource) do
+    AshSql.Calculation.add_calculations(
+      query,
+      calculations,
+      resource,
+      query.__ash_bindings__.root_binding,
+      true
+    )
   end
 
   @impl true
