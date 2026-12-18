@@ -97,11 +97,13 @@ defmodule AshClickhouse.CalculationTest do
   end
 
   test "a read sorts by a calculation before it limits" do
+    Ash.create!(Order, %{item: "d", quantity: 1, unit_price: Decimal.new("100"), weight: 1.0})
+
     assert Order
            |> Ash.Query.sort(total: :desc)
            |> Ash.Query.limit(2)
            |> Ash.read!()
-           |> Enum.map(& &1.item) == ["b", "a"]
+           |> Enum.map(& &1.item) == ["d", "b"]
   end
 
   test "a read sorts by a calculation with arguments" do
