@@ -196,13 +196,16 @@ defmodule AshClickhouse.DataLayer do
   Ash cannot in Elixir, as for a `fragment`.
 
   A loaded value is computed as the calculation's type where that type has a
-  ClickHouse type: an `AshClickhouse.Type.Ch*` type as its constraints choose
-  it (so a non-nullable one refuses a NULL), Ash's string, integer, float,
-  boolean, date, datetime and UUID types as the nullable ClickHouse type of
-  each, and `:decimal` with both `precision` and `scale` as
-  `Nullable(Decimal(P, S))`. The value is then loaded through the
+  ClickHouse type: an `AshClickhouse.Type.Ch*` type, or an array of one, as
+  its constraints choose it (so a non-nullable one refuses a NULL), Ash's
+  string, integer, float, boolean, date, datetime and UUID types as the
+  nullable ClickHouse type of each, and `:decimal` with both `precision` and
+  `scale` as `Nullable(Decimal(P, S))`. A JSON type with typed paths is not
+  cast, since `ch` has no term for it. The value is then loaded through the
   calculation's type, as a column's is, so an `:atom` calculation comes back
-  as an atom and an unconstrained `:decimal` one as a `Decimal`.
+  as an atom and an unconstrained `:decimal` one as a `Decimal`. A type that
+  is not cast in queries (`c:Ash.Type.cast_in_query?/1`) comes back as
+  computed, and Ash casts it after the read.
 
   Only the calculation's own value is cast. A `type/2` inside an expression
   is not, and neither are filters and sorts: ClickHouse compares what the
@@ -786,24 +789,13 @@ defmodule AshClickhouse.DataLayer do
 
   @impl true
   def add_calculations(query, calculations, resource) do
-    with {:ok, query} <-
-           AshSql.Calculation.add_calculations(
-             query,
-             calculations,
-             resource,
-             query.__ash_bindings__.root_binding,
-             true
-           ) do
-      loaded =
-        for {calculation, _expression} <- calculations, calculation.type do
-          {calculation.load, calculation.name, calculation.type, calculation.constraints || []}
-        end
-
-      {:ok,
-       Map.update!(query, :__ash_bindings__, fn bindings ->
-         Map.update(bindings, :loaded_calculations, loaded, &(&1 ++ loaded))
-       end)}
-    end
+    AshSql.Calculation.add_calculations(
+      query,
+      calculations,
+      resource,
+      query.__ash_bindings__.root_binding,
+      true
+    )
   end
 
   @impl true
@@ -813,28 +805,21 @@ defmodule AshClickhouse.DataLayer do
     query = AshSql.Bindings.default_bindings(query, resource, SqlImplementation)
 
     {dynamics, query} =
-      expressions
-      |> Enum.with_index()
-      |> Enum.reduce({%{}, query}, fn {expression, index}, {dynamics, query} ->
+      Enum.map_reduce(expressions, query, fn expression, query ->
         {dynamic, acc} = AshSql.Expr.dynamic_expr(query, expression, query.__ash_bindings__)
-
-        dynamic =
-          case dynamic do
-            %Ecto.Query.DynamicExpr{} -> dynamic
-            literal -> Ecto.Query.dynamic(^literal)
-          end
-
-        {Map.put(dynamics, index, dynamic), AshSql.Bindings.merge_expr_accumulator(query, acc)}
+        {Ecto.Query.dynamic(^dynamic), AshSql.Bindings.merge_expr_accumulator(query, acc)}
       end)
 
     repo = AshSql.dynamic_repo(resource, SqlImplementation, ash_query)
 
     row =
-      Ecto.Query.from(row in fragment("(SELECT 1)"), select: ^dynamics)
+      Ecto.Query.from(row in fragment("(SELECT 1)"),
+        select: ^Map.new(Enum.with_index(dynamics, &{&2, &1}))
+      )
       |> Map.put(:__ash_bindings__, query.__ash_bindings__)
       |> repo.one(AshSql.repo_opts(repo, SqlImplementation, nil, nil, resource))
 
-    {:ok, Enum.map(0..(length(expressions) - 1)//1, &Map.fetch!(row, &1))}
+    {:ok, Enum.with_index(dynamics, fn _dynamic, index -> Map.fetch!(row, index) end)}
   rescue
     e -> handle_raised_error(e, __STACKTRACE__, nil, resource)
   end
@@ -883,7 +868,6 @@ defmodule AshClickhouse.DataLayer do
           results
         end
       end)
-      |> Enum.map(&load_calculations(&1, query.__ash_bindings__[:loaded_calculations] || []))
       |> then(&{:ok, &1})
     end
   rescue
@@ -932,36 +916,6 @@ defmodule AshClickhouse.DataLayer do
 
   defp no_table?(%{from: %{source: {"", _}}}), do: true
   defp no_table?(_), do: false
-
-  defp load_calculations(record, calculations) do
-    Enum.reduce(calculations, record, fn
-      {nil, name, type, constraints}, record ->
-        if is_map_key(record.calculations, name) do
-          Map.update!(record, :calculations, fn values ->
-            Map.update!(values, name, &load_calculation!(&1, name, type, constraints))
-          end)
-        else
-          record
-        end
-
-      {load, name, type, constraints}, record when is_map_key(record, load) ->
-        Map.update!(record, load, &load_calculation!(&1, name, type, constraints))
-
-      _calculation, record ->
-        record
-    end)
-  end
-
-  defp load_calculation!(value, name, type, constraints) do
-    case Ash.Type.cast_stored(type, value, constraints) do
-      {:ok, value} ->
-        value
-
-      _error ->
-        raise ArgumentError,
-              "cannot load #{inspect(value)} as #{inspect(type)} for the calculation #{inspect(name)}"
-    end
-  end
 
   defp resolve_source(resource, changeset) do
     table = table(resource, changeset)

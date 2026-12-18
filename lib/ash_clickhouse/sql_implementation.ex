@@ -12,9 +12,23 @@ defmodule AshClickhouse.SqlImplementation do
   alias Ash.Query.Function.Type
   alias Ash.Query.Ref
   alias AshClickhouse.DataLayer.Info
+  alias AshClickhouse.SqlImplementation.SelectedType
   alias AshClickhouse
 
   @duration_names Ash.Type.DurationName.values()
+
+  @selected_as %{
+    boolean: Ch.Types.nullable(Ch.Types.boolean()),
+    ci_string: Ch.Types.nullable(Ch.Types.string()),
+    date: Ch.Types.nullable(Ch.Types.date()),
+    float: Ch.Types.nullable(Ch.Types.f64()),
+    integer: Ch.Types.nullable(Ch.Types.i64()),
+    naive_datetime: Ch.Types.nullable(Ch.Types.datetime()),
+    string: Ch.Types.nullable(Ch.Types.string()),
+    utc_datetime: Ch.Types.nullable(Ch.Types.datetime("UTC")),
+    utc_datetime_usec: Ch.Types.nullable(Ch.Types.datetime64(6, "UTC")),
+    uuid: Ch.Types.nullable(Ch.Types.uuid())
+  }
 
   # @callback expr(Ecto.Query.t(), Ash.Expr.t(), map, boolean, AshSql.Expr.ExprInfo.t(), term) ::
   #             {:ok, term, AshSql.Expr.ExprInfo.t()} | {:error, term} | :error
@@ -162,58 +176,48 @@ defmodule AshClickhouse.SqlImplementation do
 
   def expr(
         query,
-        %Type{arguments: [value, type, constraints], embedded?: pred_embedded?},
+        %Type{arguments: [value, ash_type, constraints], embedded?: pred_embedded?},
         %{location: :select} = bindings,
         embedded?,
         acc,
         _type
       ) do
-    case Ash.Type.get_type(type)
-         |> Ash.Type.storage_type(constraints)
-         |> selected_as(constraints) do
-      nil ->
-        :error
+    if Ash.Type.cast_in_query?(ash_type, constraints) do
+      {dynamic, acc} =
+        AshSql.Expr.dynamic_expr(
+          query,
+          value,
+          AshSql.Expr.set_location(bindings, :sub_expr),
+          pred_embedded? || embedded?,
+          nil,
+          acc
+        )
 
-      ch_type ->
-        {dynamic, acc} =
-          AshSql.Expr.dynamic_expr(
-            query,
-            %Fragment{
-              embedded?: pred_embedded?,
-              arguments: [raw: "CAST(", expr: value, raw: " AS #{encode(ch_type)})"]
-            },
-            AshSql.Expr.set_location(bindings, :sub_expr),
-            embedded?,
-            nil,
-            acc
-          )
+      selected =
+        Ecto.ParameterizedType.init(SelectedType,
+          type: ash_type,
+          constraints: constraints,
+          ch_type:
+            ash_type
+            |> Ash.Type.get_type()
+            |> Ash.Type.storage_type(constraints)
+            |> selected_as(constraints)
+        )
 
-        {:ok, dynamic, acc}
+      {:ok, Ecto.Query.dynamic(type(^dynamic, ^selected)), acc}
+    else
+      :error
     end
   end
 
   def expr(_query, _expr, _bindings, _embedded?, _acc, _type), do: :error
 
-  defp selected_as({:parameterized, {Ch, ch_type}}, _constraints), do: ch_type
-  defp selected_as(:float, _constraints), do: Ch.Types.nullable(Ch.Types.f64())
-  defp selected_as(:boolean, _constraints), do: Ch.Types.nullable(Ch.Types.boolean())
-  defp selected_as(:integer, _constraints), do: Ch.Types.nullable(Ch.Types.i64())
-  defp selected_as(:date, _constraints), do: Ch.Types.nullable(Ch.Types.date())
-  defp selected_as(:naive_datetime, _constraints), do: Ch.Types.nullable(Ch.Types.datetime())
+  defp selected_as({:parameterized, {Ch, ch_type}}, _constraints) when not is_binary(ch_type),
+    do: ch_type
 
-  defp selected_as(:naive_datetime_usec, _constraints),
-    do: Ch.Types.nullable(Ch.Types.datetime64(6))
-
-  defp selected_as(:utc_datetime, _constraints), do: Ch.Types.nullable(Ch.Types.datetime("UTC"))
-
-  defp selected_as(:utc_datetime_usec, _constraints),
-    do: Ch.Types.nullable(Ch.Types.datetime64(6, "UTC"))
-
-  defp selected_as(string, _constraints) when string in [:string, :citext],
-    do: Ch.Types.nullable(Ch.Types.string())
-
-  defp selected_as(uuid, _constraints) when uuid in [:uuid, :binary_id],
-    do: Ch.Types.nullable(Ch.Types.uuid())
+  defp selected_as({:array, {:parameterized, {Ch, ch_type}}}, _constraints)
+       when not is_binary(ch_type),
+       do: Ch.Types.array(ch_type)
 
   defp selected_as(:decimal, constraints) do
     case {constraints[:precision], constraints[:scale]} do
@@ -225,10 +229,7 @@ defmodule AshClickhouse.SqlImplementation do
     end
   end
 
-  defp selected_as(_storage_type, _constraints), do: nil
-
-  defp encode(ch_type) when is_binary(ch_type), do: ch_type
-  defp encode(ch_type), do: IO.iodata_to_binary(Ch.Types.encode(ch_type))
+  defp selected_as(storage_type, _constraints), do: @selected_as[storage_type]
 
   defp shifted(%Ago{arguments: arguments}, now), do: in_utc(now, steps("-", arguments))
 

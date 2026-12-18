@@ -8,20 +8,15 @@ defmodule AshClickhouse.CalculationTest do
   setup do
     TestRepo.query!("TRUNCATE TABLE orders")
 
-    for {item, quantity, unit_price, weight} <- [
-          {"a", 3, "1.5", 0.5},
-          {"b", 1, "10.25", 2.0},
-          {"c", 7, "0.1", 1.25}
-        ] do
-      Order
-      |> Ash.Changeset.for_create(:create, %{
-        item: item,
-        quantity: quantity,
-        unit_price: Decimal.new(unit_price),
-        weight: weight
-      })
-      |> Ash.create!()
-    end
+    Ash.bulk_create!(
+      [
+        %{item: "a", quantity: 3, unit_price: Decimal.new("1.5"), weight: 0.5},
+        %{item: "b", quantity: 1, unit_price: Decimal.new("10.25"), weight: 2.0},
+        %{item: "c", quantity: 7, unit_price: Decimal.new("0.1"), weight: 1.25}
+      ],
+      Order,
+      :create
+    )
 
     :ok
   end
@@ -53,14 +48,14 @@ defmodule AshClickhouse.CalculationTest do
       ])
       |> read!()
 
-    assert Enum.map(orders, &{&1.total_as_float, &1.total_weight, &1.bulk?, &1.heavy_weight}) ==
-             [
-               {4.5, Decimal.new("1.50"), true, nil},
-               {10.25, Decimal.new("2.00"), false, 2.0},
-               {0.7, Decimal.new("8.75"), true, 1.25}
-             ]
-
-    assert Enum.map(orders, & &1.total_as_float32) == [4.5, 10.25, 0.699999988079071]
+    assert Enum.map(
+             orders,
+             &{&1.total_as_float, &1.total_as_float32, &1.total_weight, &1.bulk?, &1.heavy_weight}
+           ) == [
+             {4.5, 4.5, Decimal.new("1.50"), true, nil},
+             {10.25, 10.25, Decimal.new("2.00"), false, 2.0},
+             {0.7, 0.699999988079071, Decimal.new("8.75"), true, 1.25}
+           ]
   end
 
   test "a calculation is loaded through its type, as a column is" do
