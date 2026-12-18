@@ -63,14 +63,38 @@ defmodule AshClickhouse.CalculationTest do
     assert Enum.map(orders, & &1.total_as_float32) == [4.5, 10.25, 0.699999988079071]
   end
 
-  test "a calculation of any other type comes back as ClickHouse computes it" do
-    orders = Order |> Ash.Query.load([:total, :label]) |> read!()
+  test "a calculation is loaded through its type, as a column is" do
+    orders =
+      Order
+      |> Ash.Query.load([:total, :label, :quantity_text, :doubled_weight, :size])
+      |> read!()
 
-    assert Enum.map(orders, &{&1.total, &1.label}) == [
-             {Decimal.new("4.5000"), "a x3"},
-             {Decimal.new("10.2500"), "b x1"},
-             {Decimal.new("0.7000"), "c x7"}
+    assert Enum.map(orders, &{&1.total, &1.label, &1.quantity_text, &1.doubled_weight, &1.size}) ==
+             [
+               {Decimal.new("4.5000"), "a x3", "3", Decimal.new("1.0"), :bulk},
+               {Decimal.new("10.2500"), "b x1", "1", Decimal.new("4.0"), :single},
+               {Decimal.new("0.7000"), "c x7", "7", Decimal.new("2.5"), :bulk}
+             ]
+  end
+
+  test "a calculation applies Ash's functions to ClickHouse columns" do
+    orders = Order |> Ash.Query.load([:rounded_weight, :item_length]) |> read!()
+
+    assert Enum.map(orders, &{&1.rounded_weight, &1.item_length}) == [
+             {0.5, 1},
+             {2.0, 1},
+             {1.2, 1}
            ]
+
+    assert Order |> Ash.Query.filter(contains(item, "b")) |> read!() |> Enum.map(& &1.item) ==
+             ["b"]
+  end
+
+  test "Ash.calculate evaluates in ClickHouse what Ash cannot in Elixir" do
+    assert Ash.calculate(Order, :packed_weight,
+             refs: %{weight: 2.0, quantity: 3},
+             args: %{packing: 0.5}
+           ) == {:ok, 6.5}
   end
 
   test "a read sorts by a calculation before it limits" do

@@ -56,6 +56,9 @@ defmodule AshClickhouse.Type.ChString do
   AshClickhouse.Type.Helper.graphql_type(__MODULE__, :ch_string, :string)
 
   @impl true
+  def acts_as(_constraints), do: :string
+
+  @impl true
   def storage_type(constraints) do
     {:parameterized, {Ch, ch_type(constraints)}}
   end

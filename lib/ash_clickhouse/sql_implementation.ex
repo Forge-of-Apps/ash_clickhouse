@@ -8,6 +8,7 @@ defmodule AshClickhouse.SqlImplementation do
   alias Ash.Query.Function.Fragment
   alias Ash.Query.Function.FromNow
   alias Ash.Query.Function.GetPath
+  alias Ash.Query.Function.Round
   alias Ash.Query.Function.Type
   alias Ash.Query.Ref
   alias AshClickhouse.DataLayer.Info
@@ -66,7 +67,7 @@ defmodule AshClickhouse.SqlImplementation do
   def manual_relationship_subquery_function(), do: :ash_clickhouse_subquery
 
   @impl true
-  def parameterized_type(type, _constraints), do: type
+  def parameterized_type(_type, _constraints), do: nil
 
   @impl true
   def type_expr(expr, _type), do: expr
@@ -131,6 +132,36 @@ defmodule AshClickhouse.SqlImplementation do
 
   def expr(
         query,
+        %Round{arguments: [number | precision], embedded?: pred_embedded?},
+        bindings,
+        embedded?,
+        acc,
+        _type
+      ) do
+    {dynamic, acc} =
+      AshSql.Expr.dynamic_expr(
+        query,
+        %Fragment{
+          embedded?: pred_embedded?,
+          arguments: [
+            raw: "round(",
+            expr: number,
+            raw: ", ",
+            expr: List.first(precision, 0),
+            raw: ")"
+          ]
+        },
+        bindings,
+        embedded?,
+        nil,
+        acc
+      )
+
+    {:ok, dynamic, acc}
+  end
+
+  def expr(
+        query,
         %Type{arguments: [value, type, constraints], embedded?: pred_embedded?},
         %{location: :select} = bindings,
         embedded?,
@@ -166,6 +197,23 @@ defmodule AshClickhouse.SqlImplementation do
   defp selected_as({:parameterized, {Ch, ch_type}}, _constraints), do: ch_type
   defp selected_as(:float, _constraints), do: Ch.Types.nullable(Ch.Types.f64())
   defp selected_as(:boolean, _constraints), do: Ch.Types.nullable(Ch.Types.boolean())
+  defp selected_as(:integer, _constraints), do: Ch.Types.nullable(Ch.Types.i64())
+  defp selected_as(:date, _constraints), do: Ch.Types.nullable(Ch.Types.date())
+  defp selected_as(:naive_datetime, _constraints), do: Ch.Types.nullable(Ch.Types.datetime())
+
+  defp selected_as(:naive_datetime_usec, _constraints),
+    do: Ch.Types.nullable(Ch.Types.datetime64(6))
+
+  defp selected_as(:utc_datetime, _constraints), do: Ch.Types.nullable(Ch.Types.datetime("UTC"))
+
+  defp selected_as(:utc_datetime_usec, _constraints),
+    do: Ch.Types.nullable(Ch.Types.datetime64(6, "UTC"))
+
+  defp selected_as(string, _constraints) when string in [:string, :citext],
+    do: Ch.Types.nullable(Ch.Types.string())
+
+  defp selected_as(uuid, _constraints) when uuid in [:uuid, :binary_id],
+    do: Ch.Types.nullable(Ch.Types.uuid())
 
   defp selected_as(:decimal, constraints) do
     case {constraints[:precision], constraints[:scale]} do
