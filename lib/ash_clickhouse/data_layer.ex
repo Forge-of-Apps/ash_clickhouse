@@ -198,9 +198,10 @@ defmodule AshClickhouse.DataLayer do
   A loaded value is computed as the calculation's type where that type has a
   ClickHouse type: an `AshClickhouse.Type.Ch*` type, or an array of one, as
   its constraints choose it (so a non-nullable one refuses a NULL), Ash's
-  string, integer, float, boolean, date, datetime and UUID types as the
-  nullable ClickHouse type of each, and `:decimal` with both `precision` and
-  `scale` as `Nullable(Decimal(P, S))`. A JSON type with typed paths is not
+  string, integer, float, boolean, datetime and UUID types as the nullable
+  ClickHouse type of each, `:date` as `Nullable(Date32)` (whose range starts in
+  1900, where `Date`'s starts in 1970), and `:decimal` with both `precision`
+  and `scale` as `Nullable(Decimal(P, S))`. A JSON type with typed paths is not
   cast, since `ch` has no term for it. The value is then loaded through the
   calculation's type, as a column's is, so an `:atom` calculation comes back
   as an atom and an unconstrained `:decimal` one as a `Decimal`. A type that
@@ -210,7 +211,9 @@ defmodule AshClickhouse.DataLayer do
   Only the calculation's own value is cast. A `type/2` inside an expression
   is not, and neither are filters and sorts: ClickHouse compares what the
   expression computes. `round/2` rounds a float's ties to even, as ClickHouse
-  does, where Postgres rounds them away from zero.
+  does, where Postgres rounds them away from zero. `string_length/1` counts
+  codepoints with `lengthUTF8`, as Ash's other data layers count them;
+  ClickHouse's own `length` counts bytes, as `string_length(s, :bytes)` does.
 
   ## What ClickHouse does not do
 
@@ -806,7 +809,13 @@ defmodule AshClickhouse.DataLayer do
 
     {dynamics, query} =
       Enum.map_reduce(expressions, query, fn expression, query ->
-        {dynamic, acc} = AshSql.Expr.dynamic_expr(query, expression, query.__ash_bindings__)
+        {dynamic, acc} =
+          AshSql.Expr.dynamic_expr(
+            query,
+            expression,
+            Map.put(query.__ash_bindings__, :location, :select)
+          )
+
         {Ecto.Query.dynamic(^dynamic), AshSql.Bindings.merge_expr_accumulator(query, acc)}
       end)
 

@@ -44,17 +44,19 @@ defmodule AshClickhouse.CalculationTest do
         :total_as_float32,
         :total_weight,
         :bulk?,
-        :heavy_weight
+        :heavy_weight,
+        :catalogued_on
       ])
       |> read!()
 
     assert Enum.map(
              orders,
-             &{&1.total_as_float, &1.total_as_float32, &1.total_weight, &1.bulk?, &1.heavy_weight}
+             &{&1.total_as_float, &1.total_as_float32, &1.total_weight, &1.bulk?, &1.heavy_weight,
+              &1.catalogued_on}
            ) == [
-             {4.5, 4.5, Decimal.new("1.50"), true, nil},
-             {10.25, 10.25, Decimal.new("2.00"), false, 2.0},
-             {0.7, 0.699999988079071, Decimal.new("8.75"), true, 1.25}
+             {4.5, 4.5, Decimal.new("1.50"), true, nil, ~D[1960-01-01]},
+             {10.25, 10.25, Decimal.new("2.00"), false, 2.0, ~D[1960-01-01]},
+             {0.7, 0.699999988079071, Decimal.new("8.75"), true, 1.25, ~D[1960-01-01]}
            ]
   end
 
@@ -66,20 +68,20 @@ defmodule AshClickhouse.CalculationTest do
 
     assert Enum.map(orders, &{&1.total, &1.label, &1.quantity_text, &1.doubled_weight, &1.size}) ==
              [
-               {Decimal.new("4.5000"), "a x3", "3", Decimal.new("1.0"), :bulk},
-               {Decimal.new("10.2500"), "b x1", "1", Decimal.new("4.0"), :single},
-               {Decimal.new("0.7000"), "c x7", "7", Decimal.new("2.5"), :bulk}
+               {Decimal.new("4.5000"), "a ×3", "3", Decimal.new("1.0"), :bulk},
+               {Decimal.new("10.2500"), "b ×1", "1", Decimal.new("4.0"), :single},
+               {Decimal.new("0.7000"), "c ×7", "7", Decimal.new("2.5"), :bulk}
              ]
   end
 
   test "a calculation applies Ash's functions to ClickHouse columns" do
-    orders = Order |> Ash.Query.load([:rounded_weight, :item_length]) |> read!()
+    orders =
+      Order
+      |> Ash.Query.load([:rounded_weight, :item_length, :label_length, :label_bytes])
+      |> read!()
 
-    assert Enum.map(orders, &{&1.rounded_weight, &1.item_length}) == [
-             {0.5, 1},
-             {2.0, 1},
-             {1.2, 1}
-           ]
+    assert Enum.map(orders, &{&1.rounded_weight, &1.item_length, &1.label_length, &1.label_bytes}) ==
+             [{0.5, 1, 4, 5}, {2.0, 1, 4, 5}, {1.2, 1, 4, 5}]
 
     assert Order |> Ash.Query.filter(contains(item, "b")) |> read!() |> Enum.map(& &1.item) ==
              ["b"]
@@ -90,6 +92,8 @@ defmodule AshClickhouse.CalculationTest do
              refs: %{weight: 2.0, quantity: 3},
              args: %{packing: 0.5}
            ) == {:ok, 6.5}
+
+    assert Ash.calculate(Order, :size, refs: %{quantity: 3}) == {:ok, :bulk}
   end
 
   test "a read sorts by a calculation before it limits" do

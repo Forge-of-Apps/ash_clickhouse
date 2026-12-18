@@ -9,6 +9,7 @@ defmodule AshClickhouse.SqlImplementation do
   alias Ash.Query.Function.FromNow
   alias Ash.Query.Function.GetPath
   alias Ash.Query.Function.Round
+  alias Ash.Query.Function.StringLength
   alias Ash.Query.Function.Type
   alias Ash.Query.Ref
   alias AshClickhouse.DataLayer.Info
@@ -20,7 +21,7 @@ defmodule AshClickhouse.SqlImplementation do
   @selected_as %{
     boolean: Ch.Types.nullable(Ch.Types.boolean()),
     ci_string: Ch.Types.nullable(Ch.Types.string()),
-    date: Ch.Types.nullable(Ch.Types.date()),
+    date: Ch.Types.nullable(:date32),
     float: Ch.Types.nullable(Ch.Types.f64()),
     integer: Ch.Types.nullable(Ch.Types.i64()),
     naive_datetime: Ch.Types.nullable(Ch.Types.datetime()),
@@ -164,6 +165,31 @@ defmodule AshClickhouse.SqlImplementation do
             expr: List.first(precision, 0),
             raw: ")"
           ]
+        },
+        bindings,
+        embedded?,
+        nil,
+        acc
+      )
+
+    {:ok, dynamic, acc}
+  end
+
+  def expr(
+        query,
+        %StringLength{arguments: [value | unit], embedded?: pred_embedded?},
+        bindings,
+        embedded?,
+        acc,
+        _type
+      )
+      when unit in [[], [:codepoints]] do
+    {dynamic, acc} =
+      AshSql.Expr.dynamic_expr(
+        query,
+        %Fragment{
+          embedded?: pred_embedded?,
+          arguments: [raw: "lengthUTF8(", expr: value, raw: ")"]
         },
         bindings,
         embedded?,
