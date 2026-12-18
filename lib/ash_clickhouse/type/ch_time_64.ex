@@ -27,6 +27,9 @@ defmodule AshClickhouse.Type.ChTime64 do
   AshClickhouse.Type.Helper.graphql_type(__MODULE__, :ch_time64, :time)
 
   @impl true
+  def acts_as(_constraints), do: :time
+
+  @impl true
   def constraints, do: @constraints
 
   @impl true

@@ -28,6 +28,9 @@ defmodule AshClickhouse.Type.ChAtom do
   AshClickhouse.Type.Helper.graphql_type(__MODULE__, :ch_atom, :string)
 
   @impl true
+  def acts_as(_constraints), do: :atom
+
+  @impl true
   def storage_type(constraints) do
     {:parameterized, {Ch, ch_type(constraints)}}
   end

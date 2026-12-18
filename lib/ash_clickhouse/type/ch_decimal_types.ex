@@ -58,6 +58,9 @@ for {precision, max_scale} <- [{32, 9}, {64, 18}, {128, 38}, {256, 76}] do
     )
 
     @impl true
+    def acts_as(_constraints), do: :decimal
+
+    @impl true
     def generator(constraints) do
       params =
         constraints
