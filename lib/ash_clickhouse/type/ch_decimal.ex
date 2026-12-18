@@ -55,6 +55,9 @@ defmodule AshClickhouse.Type.ChDecimal do
   AshClickhouse.Type.Helper.graphql_type(__MODULE__, :ch_decimal, :decimal)
 
   @impl true
+  def acts_as(_constraints), do: :decimal
+
+  @impl true
   def generator(constraints) do
     params =
       constraints

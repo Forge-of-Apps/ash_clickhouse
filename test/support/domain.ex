@@ -10,5 +10,6 @@ defmodule AshClickhouse.Test.Domain do
     resource(AshClickhouse.Test.Resource.Referral)
     resource(AshClickhouse.Test.Resource.Contact)
     resource(AshClickhouse.Test.Resource.Visit)
+    resource(AshClickhouse.Test.Resource.Order)
   end
 end

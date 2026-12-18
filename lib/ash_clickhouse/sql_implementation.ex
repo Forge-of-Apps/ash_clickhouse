@@ -8,11 +8,28 @@ defmodule AshClickhouse.SqlImplementation do
   alias Ash.Query.Function.Fragment
   alias Ash.Query.Function.FromNow
   alias Ash.Query.Function.GetPath
+  alias Ash.Query.Function.Round
+  alias Ash.Query.Function.StringLength
+  alias Ash.Query.Function.Type
   alias Ash.Query.Ref
   alias AshClickhouse.DataLayer.Info
+  alias AshClickhouse.SqlImplementation.SelectedType
   alias AshClickhouse
 
   @duration_names Ash.Type.DurationName.values()
+
+  @selected_as %{
+    boolean: Ch.Types.nullable(Ch.Types.boolean()),
+    ci_string: Ch.Types.nullable(Ch.Types.string()),
+    date: Ch.Types.nullable(:date32),
+    float: Ch.Types.nullable(Ch.Types.f64()),
+    integer: Ch.Types.nullable(Ch.Types.i64()),
+    naive_datetime: Ch.Types.nullable(Ch.Types.datetime()),
+    string: Ch.Types.nullable(Ch.Types.string()),
+    utc_datetime: Ch.Types.nullable(Ch.Types.datetime("UTC")),
+    utc_datetime_usec: Ch.Types.nullable(Ch.Types.datetime64(6, "UTC")),
+    uuid: Ch.Types.nullable(Ch.Types.uuid())
+  }
 
   # @callback expr(Ecto.Query.t(), Ash.Expr.t(), map, boolean, AshSql.Expr.ExprInfo.t(), term) ::
   #             {:ok, term, AshSql.Expr.ExprInfo.t()} | {:error, term} | :error
@@ -65,7 +82,7 @@ defmodule AshClickhouse.SqlImplementation do
   def manual_relationship_subquery_function(), do: :ash_clickhouse_subquery
 
   @impl true
-  def parameterized_type(type, _constraints), do: type
+  def parameterized_type(_type, _constraints), do: nil
 
   @impl true
   def type_expr(expr, _type), do: expr
@@ -128,7 +145,117 @@ defmodule AshClickhouse.SqlImplementation do
     {:ok, dynamic, acc}
   end
 
+  def expr(
+        query,
+        %Round{arguments: [number | precision], embedded?: pred_embedded?},
+        bindings,
+        embedded?,
+        acc,
+        _type
+      ) do
+    {dynamic, acc} =
+      AshSql.Expr.dynamic_expr(
+        query,
+        %Fragment{
+          embedded?: pred_embedded?,
+          arguments: [
+            raw: "round(",
+            expr: number,
+            raw: ", ",
+            expr: List.first(precision, 0),
+            raw: ")"
+          ]
+        },
+        bindings,
+        embedded?,
+        nil,
+        acc
+      )
+
+    {:ok, dynamic, acc}
+  end
+
+  def expr(
+        query,
+        %StringLength{arguments: [value | unit], embedded?: pred_embedded?},
+        bindings,
+        embedded?,
+        acc,
+        _type
+      )
+      when unit in [[], [:codepoints]] do
+    {dynamic, acc} =
+      AshSql.Expr.dynamic_expr(
+        query,
+        %Fragment{
+          embedded?: pred_embedded?,
+          arguments: [raw: "lengthUTF8(", expr: value, raw: ")"]
+        },
+        bindings,
+        embedded?,
+        nil,
+        acc
+      )
+
+    {:ok, dynamic, acc}
+  end
+
+  def expr(
+        query,
+        %Type{arguments: [value, ash_type, constraints], embedded?: pred_embedded?},
+        %{location: :select} = bindings,
+        embedded?,
+        acc,
+        _type
+      ) do
+    if Ash.Type.cast_in_query?(ash_type, constraints) do
+      {dynamic, acc} =
+        AshSql.Expr.dynamic_expr(
+          query,
+          value,
+          AshSql.Expr.set_location(bindings, :sub_expr),
+          pred_embedded? || embedded?,
+          nil,
+          acc
+        )
+
+      selected =
+        Ecto.ParameterizedType.init(SelectedType,
+          type: ash_type,
+          constraints: constraints,
+          ch_type:
+            ash_type
+            |> Ash.Type.get_type()
+            |> Ash.Type.storage_type(constraints)
+            |> selected_as(constraints)
+        )
+
+      {:ok, Ecto.Query.dynamic(type(^dynamic, ^selected)), acc}
+    else
+      :error
+    end
+  end
+
   def expr(_query, _expr, _bindings, _embedded?, _acc, _type), do: :error
+
+  defp selected_as({:parameterized, {Ch, ch_type}}, _constraints) when not is_binary(ch_type),
+    do: ch_type
+
+  defp selected_as({:array, {:parameterized, {Ch, ch_type}}}, _constraints)
+       when not is_binary(ch_type),
+       do: Ch.Types.array(ch_type)
+
+  defp selected_as(:decimal, constraints) do
+    case {constraints[:precision], constraints[:scale]} do
+      {precision, scale} when is_integer(precision) and is_integer(scale) ->
+        Ch.Types.nullable(Ch.Types.decimal(precision, scale))
+
+      _arbitrary ->
+        nil
+    end
+  end
+
+  defp selected_as(storage_type, _constraints), do: @selected_as[storage_type]
 
   defp shifted(%Ago{arguments: arguments}, now), do: in_utc(now, steps("-", arguments))
 

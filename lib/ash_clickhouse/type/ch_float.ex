@@ -51,6 +51,9 @@ for size <- [32, 64] do
     AshClickhouse.Type.Helper.graphql_type(__MODULE__, :"ch_float#{unquote(size)}", :float)
 
     @impl true
+    def acts_as(_constraints), do: :float
+
+    @impl true
     def storage_type(constraints) do
       {:parameterized, {Ch, ch_type(constraints)}}
     end

@@ -31,6 +31,9 @@ defmodule AshClickhouse.Type.ChUUID do
   AshClickhouse.Type.Helper.graphql_type(__MODULE__, :ch_uuid, :id)
 
   @impl true
+  def acts_as(_constraints), do: :uuid
+
+  @impl true
   def constraints, do: @constraints
 
   @impl true
